@@ -123,12 +123,16 @@ class WireGate(SafetyGate):
         self.s = session
         cfg = session.cfg
         live = session.mode != "dry-run"
+        from ..decide.preprocess import DeciderImageConfig
+
         super().__init__(
             decider,
             live=live,
             confirm=self.ask,
             threshold=cfg.risk_threshold,
-            timeout_s=cfg.risk_timeout_s,
+            timeout_s=cfg.effective_risk_timeout_s(),
+            on_timeout=cfg.effective_risk_on_timeout(),
+            image_cfg=DeciderImageConfig(mode=cfg.effective_decider_image_mode()),
             # risk_check = "off" only applies to dry runs. In background and
             # drive mode, sends, deletes, purchases, payments and credentials
             # are always risk-checked, whatever the config file says; they ask

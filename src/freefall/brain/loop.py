@@ -583,7 +583,8 @@ class Brain:
         try:
             # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
             # cancel that lands as the answer arrives (tests/test_no_wait_for.py).
-            async with asyncio.timeout(8.0):
+            timeout_s = max(8.0, float(getattr(self.gate, "timeout_s", 8.0) or 8.0))
+            async with asyncio.timeout(timeout_s):
                 answers = await self.decider.decide(questions, text=text, images=list(images))
         except Exception as exc:
             self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")

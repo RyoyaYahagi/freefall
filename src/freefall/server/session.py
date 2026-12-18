@@ -1437,12 +1437,21 @@ class Session:
                 log(f"refused live.start: {exc}")
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+        local_planner_unnamed_live = (
+            split_spec(cfg.provider)[0] != "fake"
+            and egress.is_local("provider", cfg.provider, cfg)
+            and "live_provider" not in cfg.named
+            and not egress.is_local("provider", spec, cfg)
+        )
+        if (voice_stays_local(cfg) or local_planner_unnamed_live) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
-            # Mac" (stt = whisper-local) rules that out, so refuse in code.
-            # A speech model the brain runs itself does too, with that switch
-            # off: name the model then (#1237).
-            why = f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else "Voice stays on this Mac is on"
+            # Mac" (stt = whisper-local) or a local planner without an explicitly
+            # named hosted live_provider rules that out, so refuse in code.
+            why = (
+                f"{cfg.provider} runs on this computer"
+                if local_planner_unnamed_live and not voice_stays_local(cfg)
+                else (f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else "Voice stays on this Mac is on")
+            )
             await self.emit(
                 "live.state",
                 on=False,
