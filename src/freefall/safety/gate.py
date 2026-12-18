@@ -1623,6 +1623,8 @@ class SafetyGate:
         *,
         threshold: float = 0.6,
         timeout_s: float = 2.5,
+        on_timeout: str = "fallback",
+        image_cfg=None,
         mode: str = "mutating",
         levels: int = 5,
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
@@ -1638,6 +1640,8 @@ class SafetyGate:
         self.fallback = LocalDecider()
         self.threshold = threshold
         self.timeout_s = timeout_s
+        self.on_timeout = on_timeout
+        self.image_cfg = image_cfg
         self.mode = mode
         self.levels = levels
         self.confirm = confirm
@@ -1870,8 +1874,20 @@ class SafetyGate:
         what = self._describe(cmd, under, targets)
         target = f"\nTarget element (untrusted app text): {what}" if what else ""
         action = f"Proposed action: {cmd.raw}{target}"
-        text = f"{action}\n{context}".strip()
-        images = [frame] if frame is not None else []
+        image_note = ""
+        if (
+            frame is not None
+            and self.image_cfg is not None
+            and getattr(self.image_cfg, "mode", "raw") != "raw"
+            and not getattr(self.decider, "text_only", False)
+        ):
+            from ..decide.preprocess import prepare_risk_images
+
+            images, image_note = prepare_risk_images(frame, cmd, targets, cfg=self.image_cfg)
+        else:
+            images = [frame] if frame is not None else []
+        note_line = f"\n{image_note}" if image_note else ""
+        text = f"{action}{note_line}\n{context}".strip()
         t0 = time.perf_counter()
         answers = None
         backend = ""
@@ -1887,6 +1903,14 @@ class SafetyGate:
                 # an answer without a risk score below, the gate asks.
                 answers = []
                 backend = f"{getattr(self.decider, 'name', 'decider')} (malformed reply)"
+            except TimeoutError:
+                if self.on_timeout == "confirm":
+                    # Local image decider timed out: fail closed instead of silently
+                    # falling back to keyword-only matching that cannot see the screen.
+                    answers = []
+                    backend = f"{getattr(self.decider, 'name', 'decider')} (timed out after {self.timeout_s:g}s)"
+                else:
+                    backend = "local (decider failed: TimeoutError)"
             except Exception as exc:
                 backend = f"local (decider failed: {type(exc).__name__})"
         if answers is not None:

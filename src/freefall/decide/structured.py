@@ -1,10 +1,14 @@
 """Portable JSON fallback and shared answer validation."""
 
 import json
+import re
 from time import perf_counter
 
 from ..providers.base import Message, Provider
-from .base import Answer, Question
+from .base import Answer, MalformedDecision, Question
+
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.DOTALL | re.IGNORECASE)
 
 
 def validate(questions):
@@ -129,9 +133,19 @@ class StructuredDecider:
             async for chunk in self.provider.stream(messages, images=images, max_tokens=max(800, 128 * len(questions)))
         ]
         raw = "".join(chunks).strip()
-        if raw.startswith("```") and raw.endswith("```"):
+        raw = _THINK_RE.sub("", raw).strip()
+        fence = _FENCE_RE.search(raw)
+        if fence:
+            raw = fence.group(1).strip()
+        elif raw.startswith("```") and raw.endswith("```"):
             raw = raw[3:-3].removeprefix("json").strip()
-        return answers(questions, _rows(raw), self.name, start)
+        try:
+            return answers(questions, _rows(raw), self.name, start)
+        except MalformedDecision:
+            raise
+        except ValueError as exc:
+            # Wrap into MalformedDecision (a ValueError subclass) so SafetyGate fails closed instead of falling back.
+            raise MalformedDecision(str(exc)) from None
 
 
 def create(spec_rest, config):
