@@ -2,6 +2,26 @@
 
 This guide configures Freefall (`v0.3.0` + `local-image-decider`) so that **planner**, **image-capable safety decider**, and **speech-to-text (STT)** all run locally on Apple Silicon with **zero screen/audio/text egress**.
 
+## 0. Quick Start: 1-Command Mac Benchmark（実行して、貼る）
+
+MacBook Air M4 (16 GB) で `qwen3-vl:4b-instruct`（Ollama）を `roi_hybrid` と `raw` の両方で合成 UI 36 ケース計測し、要約をクリップボード（`pbcopy`）へコピーする最短手順です。`make app` や音声モデル（`whisper:turbo`）の導入は不要です。
+
+事前確認: AC 電源接続 / 低電力モード OFF / 重いブラウザタブを閉じる。
+
+```zsh
+./scripts/mac_bench_qwen3vl.sh
+```
+
+スクリプトが自動で行うこと:
+1. `.venv` の準備（`uv` または arm64 Python 3.11〜3.13 を自動検出し、`-e .` のみ導入）
+2. Ollama の有無・起動確認（未起動なら `127.0.0.1:11434` で起動）、`qwen3-vl:4b-instruct` が未取得ならリトライ付きで `ollama pull`
+3. `caffeinate -i -m -s` によるスリープ抑止、事前 preload（`keep_alive: 30m`）
+4. T0（ロード前）/ T1（ロード後アイドル）/ 各モード計測中のピーク・終了後メモリ・スワップ・`ollama ps` 取得
+5. 合成 UI 36 ケース × 2 モード（`roi_hybrid` / `raw`、デフォルト `--timeout 60 --warmup 2 --bench-mode decider`）を実行し、統合 JSON と要約テキストを `.scratch/mac_bench/<timestamp>/` に保存（`git status` は汚れません）
+6. 要約テキスト（個人情報・ホスト名・ローカルホームパス非含有）を `pbcopy` でクリップボードへコピー
+
+終わったら、そのまま **`Cmd+V` で貼り付けるだけ** です。
+
 ## 1. Recommended Local Models (16 GB Unified Memory Budget)
 
 macOS + target apps (browser/editor) + Freefall + local STT consume roughly **5–7 GB**, leaving **~7–9 GB** for VLM weights, vision encoder, and KV cache. Because loading two separate VLMs concurrently risks swap thrashing on 16 GB, **single-model sharing (`provider` + `structured:` `decider` on the same 4B VLM)** is the recommended baseline.

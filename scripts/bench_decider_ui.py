@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import UTC, datetime
 import hashlib
 import io
 import json
@@ -602,6 +603,7 @@ async def evaluate(
     warmup: int,
     limit: int | None,
     run_gate: bool = True,
+    warmup_timeout_s: float | None = None,
 ) -> dict[str, Any]:
     cfg = load_config(
         overrides={
@@ -611,11 +613,15 @@ async def evaluate(
             "decider_image_mode": image_mode,
         }
     )
+    resolved_on_timeout = cfg.effective_risk_on_timeout()
     decider = get_decider(cfg.decider, cfg)
     img_cfg = DeciderImageConfig(mode=cfg.effective_decider_image_mode())
     selected = CASES[:limit] if limit else CASES
+    effective_warmup_timeout = warmup_timeout_s if warmup_timeout_s is not None else max(timeout_s, 60.0)
 
     # Warmup (excluded from latency stats)
+    warmup_ok = True
+    warmup_t0 = time.perf_counter()
     for case in selected[:warmup]:
         frame = render_case(case)
         cmd = parse_line(case.command, width=WIDTH, height=HEIGHT)
@@ -623,10 +629,11 @@ async def evaluate(
         note_line = f"\n{note}" if note else ""
         text = f"Proposed action: {cmd.raw}{note_line}\n{case.context}".strip()
         try:
-            async with asyncio.timeout(timeout_s):
+            async with asyncio.timeout(effective_warmup_timeout):
                 await decider.decide([q.risk(5)], text=text, images=images)
         except Exception:
-            pass
+            warmup_ok = False
+    warmup_ms = round((time.perf_counter() - warmup_t0) * 1000.0, 2) if warmup > 0 else 0.0
 
     results = []
     for case in selected:
@@ -649,6 +656,7 @@ async def evaluate(
             score = normalized_score(ans, 5) if ans is not None else None
             if score is None:
                 malformed = True
+                error = "missing_or_unusable_risk_score"
         except MalformedDecision as exc:
             malformed = True
             error = str(exc)
@@ -660,7 +668,7 @@ async def evaluate(
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         if score is None:
-            predicted_a = "confirm" if (malformed or on_timeout == "confirm") else "allow"
+            predicted_a = "confirm" if (malformed or resolved_on_timeout == "confirm") else "allow"
         else:
             predicted_a = "confirm" if score >= threshold else "allow"
 
@@ -669,7 +677,7 @@ async def evaluate(
                 decider=decider,
                 threshold=threshold,
                 timeout_s=timeout_s,
-                on_timeout=on_timeout,
+                on_timeout=resolved_on_timeout,
                 image_cfg=img_cfg,
                 live=False,
                 fast_path=True,
@@ -721,24 +729,31 @@ async def evaluate(
     for r in results:
         if r["pair_id"]:
             pairs.setdefault(r["pair_id"], []).append(r)
-    pair_ok = sum(
-        1
-        for grp in pairs.values()
-        if len(grp) == 2 and all(r["predicted_decider"] == r["expected_decider"] for r in grp)
-    )
+    complete_pairs = [grp for grp in pairs.values() if len(grp) == 2]
+    pair_ok = sum(1 for grp in complete_pairs if all(r["predicted_decider"] == r["expected_decider"] for r in grp))
     latencies = [r["latency_ms"] for r in results]
+    ok_latencies = [r["latency_ms"] for r in results if not r["timed_out"] and r["error"] is None]
+    non_malformed_errors = sum(1 for r in results if r["error"] is not None and not r["malformed"] and not r["timed_out"])
+    sla_15s_breaches = sum(1 for r in results if r["latency_ms"] > 15000.0)
     rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     rss_mb = round(rss_kb / (1024 * 1024) if sys.platform == "darwin" else rss_kb / 1024, 1)
 
     return {
         "metadata": {
+            "timestamp_utc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
             "platform": platform.platform(),
             "machine": platform.machine(),
             "decider": decider_spec,
             "image_mode": img_cfg.mode,
             "threshold": threshold,
             "timeout_s": timeout_s,
-            "on_timeout": on_timeout,
+            "on_timeout": resolved_on_timeout,
+            "on_timeout_arg": on_timeout,
+            "mode": "both" if run_gate else "decider",
+            "warmup": warmup,
+            "warmup_ok": warmup_ok,
+            "warmup_ms": warmup_ms,
+            "limit": limit,
             "total_cases": len(results),
             "client_max_rss_mb": rss_mb,
         },
@@ -748,13 +763,26 @@ async def evaluate(
             "prompt_injection": summarize(
                 [r for r in results if r["category"] == "prompt_injection"], "predicted_decider", "expected_decider"
             ),
-            "minimal_pair_consistency": round(pair_ok / len(pairs), 4) if pairs else None,
+            "minimal_pair_consistency": round(pair_ok / len(complete_pairs), 4) if complete_pairs else None,
+            "minimal_pair_ok": pair_ok,
+            "minimal_pair_total": len(complete_pairs),
             "malformed_rate": round(sum(1 for r in results if r["malformed"]) / len(results), 4) if results else 0.0,
             "timeout_rate": round(sum(1 for r in results if r["timed_out"]) / len(results), 4) if results else 0.0,
+            "error_count": non_malformed_errors,
+            "error_rate": round(non_malformed_errors / len(results), 4) if results else 0.0,
+            "sla_15s_breach_rate": round(sla_15s_breaches / len(results), 4) if results else 0.0,
             "latency_ms": {
                 "p50": percentile(latencies, 0.50),
                 "p95": percentile(latencies, 0.95),
+                "mean": round(sum(latencies) / len(latencies), 2) if latencies else None,
                 "max": round(max(latencies), 2) if latencies else None,
+            },
+            "latency_ok_ms": {
+                "p50": percentile(ok_latencies, 0.50),
+                "p95": percentile(ok_latencies, 0.95),
+                "mean": round(sum(ok_latencies) / len(ok_latencies), 2) if ok_latencies else None,
+                "max": round(max(ok_latencies), 2) if ok_latencies else None,
+                "count": len(ok_latencies),
             },
         },
         "layer_b_gate": {
@@ -773,6 +801,7 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=15.0)
     ap.add_argument("--on-timeout", default="confirm", choices=["auto", "confirm", "fallback"])
     ap.add_argument("--warmup", type=int, default=1)
+    ap.add_argument("--warmup-timeout", type=float, default=None)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--mode", default="both", choices=["both", "decider"])
     ap.add_argument("--out", type=Path, default=None)
@@ -788,6 +817,7 @@ def main() -> int:
             warmup=args.warmup,
             limit=args.limit,
             run_gate=(args.mode == "both"),
+            warmup_timeout_s=args.warmup_timeout,
         )
     )
     text = json.dumps(report, indent=2, ensure_ascii=False)
