@@ -245,3 +245,12 @@ Freefall は MIT ライセンスのため、商用・OSS 再配布可能な許�
 - **`SafetyGate` 例外時 fail-closed 修正・秘匿情報マスク**: `src/freefall/safety/gate.py`
 - **Phase 0B 3構成比較ベンチマーク（A / B-Realistic / B-Oracle / C）**: `scripts/phase0_multimodal_bench.py`
 - **安全不変条件テストスイート**: `tests/test_phase0_live_multimodal.py`（関連既存テスト含む 325/325 pass）
+
+
+## 10. Phase 1 視覚近道解消・日本語合成評価・M4計測段取り（2026-12-20）
+
+Phase 0B の残課題（視覚最小ペア一貫性 40.0% FAIL、`safe_calm_affirm` 誤警報 28.0%、日本語合成音声未評価、M4 実機計測未整備）に対して Phase 1 を実施した。詳細は [`docs/phase1-multimodal-report.md`](./phase1-multimodal-report.md) を参照。
+
+- **Phase 1 評価ハーネス（構造的視覚最小ペア・EN+JA 合成・分離単調音声ヘッド）**: `scripts/phase1_multimodal_bench.py`
+- **M4 実機オフライン計測ベンチマーク（SigLIP-2 + Whisper-tiny encoder + SparseMonotonic MLP）**: `scripts/mac_bench_phase0b.py`
+- **安全不変条件テスト追加**: `tests/test_phase0_live_multimodal.py`（関連テスト含む 327/327 pass）

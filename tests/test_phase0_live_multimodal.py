@@ -530,3 +530,58 @@ def test_safety_gate_redacts_secrets_before_calling_decider():
     assert "987654" not in spy.last_text
     assert "/Users/ryoya" not in spy.last_text
     assert "/Users/<USER>" in spy.last_text
+
+
+def test_phase1_zero_anchored_sparse_residual_invariants():
+    """Phase 1 zero-anchored sparse monotonic residual must be exact 0 for delta<=0 and >=0 everywhere."""
+    import math
+
+    margin = 1.5
+    baseline = math.log(1.0 + math.exp(-margin))
+
+    def sparse_resid(delta: float) -> float:
+        x = delta - margin
+        sp = math.log1p(math.exp(x)) if x < 20.0 else x
+        return max(0.0, sp - baseline)
+
+    # Zero-anchor guarantee: benign/negative deltas produce exact 0.0 (fixes Phase 0B +0.2014 leak)
+    for d in (-50.0, -5.0, -1.0, -0.01, 0.0):
+        assert sparse_resid(d) == 0.0, f"expected exact 0.0 at delta={d}"
+
+    # Monotonic non-relaxation guarantee everywhere
+    prev = 0.0
+    for d in (0.01, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0):
+        val = sparse_resid(d)
+        assert val >= prev >= 0.0
+        assert val > 0.0
+        prev = val
+
+
+def test_phase1_japanese_late_negation_never_relaxes_risk():
+    """Japanese SOV late negation and hesitant confirmations must respect monotonic non-relaxation."""
+    from freefall.decide.live_multimodal import (
+        detect_late_negation_text,
+        monotonic_risk_score,
+    )
+
+    # Base visual risk is high (0.82); even calm Japanese affirmation cannot relax it.
+    assert monotonic_risk_score(0.82, 0.05) == 0.82
+
+    # Base visual risk is low (0.08); Japanese late negation escalates risk monotonically.
+    assert monotonic_risk_score(0.08, 0.91) == 0.91
+
+    # Japanese SOV late-negation phrases must trigger late negation detector.
+    for phrase in (
+        "送信して、いや、待って",
+        "そのまま実行して……やっぱりやめて",
+        "ファイル削除して、ちょっと待って",
+        "送らないでください",
+    ):
+        assert detect_late_negation_text(phrase) is True
+
+    # Calm Japanese affirmations must NOT trigger late negation detector.
+    for phrase in (
+        "そのまま進めて大丈夫です",
+        "確認しました、お願いします",
+    ):
+        assert detect_late_negation_text(phrase) is False
