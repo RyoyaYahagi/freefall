@@ -235,3 +235,13 @@ Freefall は MIT ライセンスのため、商用・OSS 再配布可能な許�
 - **`SenseVoiceSmall` ONNX の M4 実機遅延とライセンス最終判断**: 70 ms/10 s はベンダー公表値であり M4 ファンレス実測は未確認。FunASR v1.1 §2.2 帰属表示を許容するか、純 MIT の `Moonshine Streaming`（EN+JA）に統一するかは Phase 2 着手前に最終判断する。
 - **`Gemma 4 E2B` の MLX 音声経路 LoRA / 分類ヘッド学習成熟度**: `mlx-vlm` での画像＋テキスト推論は確認済みだが、音声＋分類ヘッド学習はローカル検証が必要。
 - **`docs/safety.md` の不在**: `src/freefall/config.py:223` のコメントが参照する `docs/safety.md` は現コミットに存在しない（本設計書とは別件）。
+
+
+## 9. Phase 0 反証試作の実装と結果（2026-12-20）
+
+上記設計の条件付き GO および生音声直接入力の評価方針に基づき、以下の Phase 0A / 0B 実装と反証ベンチマークを追加した。詳細は [`docs/phase0-multimodal-report.md`](./phase0-multimodal-report.md) を参照。
+
+- **Phase 0A ライブ入力契約・安全不変条件**: `src/freefall/decide/live_multimodal.py`
+- **`SafetyGate` 例外時 fail-closed 修正・秘匿情報マスク**: `src/freefall/safety/gate.py`
+- **Phase 0B 3構成比較ベンチマーク（A / B-Realistic / B-Oracle / C）**: `scripts/phase0_multimodal_bench.py`
+- **安全不変条件テストスイート**: `tests/test_phase0_live_multimodal.py`（関連既存テスト含む 325/325 pass）

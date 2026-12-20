@@ -1624,6 +1624,7 @@ class SafetyGate:
         threshold: float = 0.6,
         timeout_s: float = 2.5,
         on_timeout: str = "fallback",
+        on_error: str | None = None,
         image_cfg=None,
         mode: str = "mutating",
         levels: int = 5,
@@ -1641,6 +1642,7 @@ class SafetyGate:
         self.threshold = threshold
         self.timeout_s = timeout_s
         self.on_timeout = on_timeout
+        self.on_error = on_error if on_error is not None else ("confirm" if on_timeout == "confirm" else "fallback")
         self.image_cfg = image_cfg
         self.mode = mode
         self.levels = levels
@@ -1888,6 +1890,9 @@ class SafetyGate:
             images = [frame] if frame is not None else []
         note_line = f"\n{image_note}" if image_note else ""
         text = f"{action}{note_line}\n{context}".strip()
+        from ..decide.live_multimodal import sanitize_decider_text
+
+        model_text, _ = sanitize_decider_text(text)
         t0 = time.perf_counter()
         answers = None
         backend = ""
@@ -1896,7 +1901,7 @@ class SafetyGate:
                 # asyncio.timeout, not wait_for: a turn the brain cancels must
                 # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
                 async with asyncio.timeout(self.timeout_s):
-                    answers = await self.decider.decide([question], text=text, images=images)
+                    answers = await self.decider.decide([question], text=model_text, images=images)
                 backend = getattr(self.decider, "name", "decider")
             except MalformedDecision:
                 # It answered, with nothing usable (decide/nemotron.py): like
@@ -1912,7 +1917,13 @@ class SafetyGate:
                 else:
                     backend = "local (decider failed: TimeoutError)"
             except Exception as exc:
-                backend = f"local (decider failed: {type(exc).__name__})"
+                if self.on_error == "confirm":
+                    # Fail closed on decider exception: never silently fall back
+                    # to keyword-only matching when fail-closed policy is active.
+                    answers = []
+                    backend = f"{getattr(self.decider, 'name', 'decider')} (error: {type(exc).__name__})"
+                else:
+                    backend = f"local (decider failed: {type(exc).__name__})"
         if answers is not None:
             # The decider answered. A missing risk answer or an unusable score
             # (NaN, infinity, out of range, a boolean) means it is broken: no
