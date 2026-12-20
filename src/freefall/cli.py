@@ -973,10 +973,14 @@ async def _run_async(args, cfg: Config) -> int:
     )
     capturer.start()
 
+    from .decide.preprocess import DeciderImageConfig
+
     gate = SafetyGate(
         decider,
         threshold=cfg.risk_threshold,
-        timeout_s=cfg.risk_timeout_s,
+        timeout_s=cfg.effective_risk_timeout_s(),
+        on_timeout=cfg.effective_risk_on_timeout(),
+        image_cfg=DeciderImageConfig(mode=cfg.effective_decider_image_mode()),
         mode=cfg.risk_check,
         confirm=terminal_confirm,
         live=live,

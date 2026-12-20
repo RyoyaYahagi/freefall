@@ -93,6 +93,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_check",
         "risk_threshold",
         "risk_timeout_s",
+        "risk_on_timeout",
+        "decider_image_mode",
         "risk_fast_path",
         "confirmations",
         "drive_allowed",
@@ -213,6 +215,8 @@ class Config:
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
     risk_timeout_s: float = 2.5
+    risk_on_timeout: str = "auto"  # "auto" | "confirm" | "fallback"
+    decider_image_mode: str = "auto"  # "auto" | "raw" | "downscale" | "roi_hybrid"
     risk_check: str = "mutating"  # "mutating" | "off"
     # First tier of the risk check: `press #N` on, or `type #N` of one plain
     # line into, an ordinary named text field of the accessibility table
@@ -341,6 +345,33 @@ class Config:
         if isinstance(think, list):
             return model in think
         return think is True
+
+    def _is_local_model_decider(self) -> bool:
+        from .safety.egress import OFFLINE_DECIDERS, is_local
+
+        vendor, _ = split_spec(self.decider)
+        return vendor not in OFFLINE_DECIDERS and is_local("decider", self.decider, self)
+
+    def effective_risk_timeout_s(self) -> float:
+        """Local VLM deciders need more than the 2.5s cloud budget unless explicitly set."""
+        if "risk_timeout_s" not in self.named and self._is_local_model_decider():
+            return 15.0
+        return self.risk_timeout_s
+
+    def effective_risk_on_timeout(self) -> str:
+        """Fail closed ('confirm') on local model decider timeout unless user chose 'fallback'."""
+        mode = str(self.risk_on_timeout or "auto").strip().lower()
+        if mode == "auto":
+            return "confirm" if self._is_local_model_decider() else "fallback"
+        return mode
+
+    def effective_decider_image_mode(self) -> str:
+        """Use ROI-hybrid preprocessing for structured VLM deciders unless overridden."""
+        mode = str(self.decider_image_mode or "auto").strip().lower()
+        if mode == "auto":
+            vendor, _ = split_spec(self.decider)
+            return "roi_hybrid" if vendor == "structured" else "raw"
+        return mode
 
     def set_key_env(self, vendor: str, env_name: str) -> None:
         from .redact import remember_env
@@ -612,6 +643,20 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    on_to = str(cfg.risk_on_timeout or "auto").strip().lower()
+    if on_to not in ("auto", "confirm", "fallback"):
+        raise ConfigError(
+            f"risk_on_timeout must be auto, confirm or fallback, not {cfg.risk_on_timeout!r} "
+            "(check FREEFALL_RISK_ON_TIMEOUT or the config file)"
+        )
+    cfg.risk_on_timeout = on_to
+    img_mode = str(cfg.decider_image_mode or "auto").strip().lower()
+    if img_mode not in ("auto", "raw", "downscale", "roi_hybrid"):
+        raise ConfigError(
+            f"decider_image_mode must be auto, raw, downscale or roi_hybrid, not {cfg.decider_image_mode!r} "
+            "(check FREEFALL_DECIDER_IMAGE_MODE or the config file)"
+        )
+    cfg.decider_image_mode = img_mode
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local
