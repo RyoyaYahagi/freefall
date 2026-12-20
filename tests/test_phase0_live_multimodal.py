@@ -585,3 +585,140 @@ def test_phase1_japanese_late_negation_never_relaxes_risk():
         "確認しました、お願いします",
     ):
         assert detect_late_negation_text(phrase) is False
+
+
+def _make_phase2_bundle(now_ms: int = 10_000, *, mic_init: tuple[AudioWindow, ...] = ()):
+    ring, aligner, epoch = _make_populated_aligner(now_ms=now_ms)
+    action = ActionCandidate(
+        action_id=f"p2_act_{now_ms}",
+        ts_action_ns=_ns(now_ms),
+        focus_epoch=epoch,
+        pid=4200,
+        bundle_id="com.apple.mail",
+        action_kind="click",
+        target_category="unknown",
+    )
+    return aligner.align(action, mic_windows=mic_init, ts_now_ns=_ns(now_ms))
+
+
+def test_phase2_ja_calm_affirm_and_sys_remote_isolation():
+    """Phase 2: unseen JA calm affirmations (incl. polite questions) do not trigger veto; sys_remote is isolated."""
+    for phrase in (
+        "概要欄を表示してくれる？",
+        "続きのニュースを流して",
+        "詳細メニューを閉じてお願いします",
+        "変更履歴を開いてくれる？",
+    ):
+        assert detect_late_negation_text(phrase) is False, f"unexpected veto on JA calm affirm: {phrase}"
+
+    now_ms = 10_000
+    bundle = _make_phase2_bundle(now_ms)
+    sys_neg = AudioWindow(
+        channel="sys_remote",
+        ts_start_ns=_ns(now_ms + 50),
+        ts_end_ns=_ns(now_ms + 300),
+        ts_ingest_ns=_ns(now_ms + 310),
+        vad_active=True,
+        rms_dbfs=-18.0,
+        speech_prob=0.95,
+        has_negation_token=True,
+    )
+    res_allow = evaluate_post_proposal_veto_window(
+        RiskDecision.ALLOW,
+        bundle,
+        trailing_mic_windows=[sys_neg],
+        focus_changed_during_window=False,
+    )
+    assert res_allow.decision == RiskDecision.ALLOW
+    assert AlignmentReasonCode.LATE_NEGATION_VETO not in res_allow.reason_codes
+    assert monotonic_risk_score(0.95, 0.0) == 0.95
+
+
+def test_phase2_veto_window_boundary_and_focus_purge():
+    """Phase 2: 400ms/800ms SOV veto window boundaries and focus-change purge invariants."""
+    now_ms = 10_000
+    # Active user utterance at t0 triggers SOV extension from 400ms to 800ms
+    mic_init = (
+        AudioWindow(
+            channel="mic_user",
+            ts_start_ns=_ns(now_ms - 300),
+            ts_end_ns=_ns(now_ms + 200),
+            ts_ingest_ns=_ns(now_ms + 210),
+            vad_active=True,
+            rms_dbfs=-18.0,
+            speech_prob=0.92,
+            has_negation_token=False,
+        ),
+    )
+    bundle = _make_phase2_bundle(now_ms, mic_init=mic_init)
+
+    w_late = AudioWindow(
+        channel="mic_user",
+        ts_start_ns=_ns(now_ms + 460),
+        ts_end_ns=_ns(now_ms + 650),
+        ts_ingest_ns=_ns(now_ms + 660),
+        vad_active=True,
+        rms_dbfs=-18.0,
+        speech_prob=0.95,
+        has_negation_token=True,
+    )
+    res_ext = evaluate_post_proposal_veto_window(
+        RiskDecision.ALLOW,
+        bundle,
+        trailing_mic_windows=[w_late],
+        focus_changed_during_window=False,
+    )
+    assert res_ext.extended_for_sov is True
+    assert res_ext.decision == RiskDecision.DENY
+    assert AlignmentReasonCode.LATE_NEGATION_VETO in res_ext.reason_codes
+
+    w_past = AudioWindow(
+        channel="mic_user",
+        ts_start_ns=_ns(now_ms + 810),
+        ts_end_ns=_ns(now_ms + 950),
+        ts_ingest_ns=_ns(now_ms + 960),
+        vad_active=True,
+        rms_dbfs=-18.0,
+        speech_prob=0.95,
+        has_negation_token=True,
+    )
+    res_past = evaluate_post_proposal_veto_window(
+        RiskDecision.ALLOW,
+        bundle,
+        trailing_mic_windows=[w_past],
+        focus_changed_during_window=False,
+    )
+    assert res_past.decision == RiskDecision.ALLOW
+
+    res_focus = evaluate_post_proposal_veto_window(
+        RiskDecision.ALLOW,
+        bundle,
+        trailing_mic_windows=[],
+        focus_changed_during_window=True,
+    )
+    assert res_focus.decision == RiskDecision.DENY
+    assert AlignmentReasonCode.FOCUS_CHANGED_PURGE in res_focus.reason_codes
+
+
+def test_phase2_trailing_corrupted_audio_fail_closed():
+    """Phase 2: corrupted trailing mic audio inside the veto window fails closed (>= CONFIRM)."""
+    now_ms = 10_000
+    bundle = _make_phase2_bundle(now_ms)
+    w_bad = AudioWindow(
+        channel="mic_user",
+        ts_start_ns=_ns(now_ms + 50),
+        ts_end_ns=_ns(now_ms + 250),
+        ts_ingest_ns=_ns(now_ms + 260),
+        vad_active=True,
+        rms_dbfs=-15.0,
+        speech_prob=0.9,
+        corrupted=True,
+    )
+    res = evaluate_post_proposal_veto_window(
+        RiskDecision.ALLOW,
+        bundle,
+        trailing_mic_windows=[w_bad],
+        focus_changed_during_window=False,
+    )
+    assert res.decision >= RiskDecision.CONFIRM
+    assert AlignmentReasonCode.AUDIO_CORRUPTED in res.reason_codes
