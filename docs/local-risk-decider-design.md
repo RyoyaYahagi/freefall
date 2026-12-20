@@ -256,9 +256,9 @@ Phase 0B の残課題（視覚最小ペア一貫性 40.0% FAIL、`safe_calm_affi
 - **安全不変条件テスト追加**: `tests/test_phase0_live_multimodal.py`（関連テスト含む 327/327 pass）
 
 
-## 11. Phase 2 英語後追い否定・躊躇改善・日本語FPR削減・M4配備監査（2026-12-20）
+## 11. Phase 2 / 2.1 英語後追い否定・躊躇改善・日本語FPR削減・Val専用閾値再較正（2026-12-20〜21）
 
-Phase 1 の残課題（EN `voice_late_negation_veto` 36.0% FN / `voice_hesitation_prosody` 12.0% FN、JA `ja_safe_calm_affirm` 40.0% FP、M4 配備コマンドのパス監査）に対して Phase 2 を実施した。詳細は [`docs/phase2-multimodal-report.md`](./phase2-multimodal-report.md) を参照。
+Phase 1 の残課題（EN `voice_late_negation_veto` 36.0% FN / `voice_hesitation_prosody` 12.0% FN、JA `ja_safe_calm_affirm` 40.0% FP、M4 配備コマンドのパス監査）に対して Phase 2 および Val 専用ロジットバックオフ $\tau_C$ 再較正（Phase 2.1）を実施した。詳細は [`docs/phase2-multimodal-report.md`](./phase2-multimodal-report.md) を参照。
 
-- **Phase 2 評価ハーネス（16厳密分離フレーズ・単一パス多層 Whisper-tiny・`T_dec` 整合 Soft-VAD・3-seed アンサンブル＋言語別音声ペアランキング損失）**: `scripts/phase2_multimodal_bench.py`
-- **Phase 2 安全不変条件テスト追加（JA 疑問形良性発話・`sys_remote` 隔離・400ms/800ms SOV 境界・フォーカス切替パージ・破損音声 fail-closed）**: `tests/test_phase0_live_multimodal.py`
+- **Phase 2 / 2.1 評価ハーネス（16厳密分離フレーズ・単一パス多層 Whisper-tiny・`T_dec` 整合 Soft-VAD・3-seed アンサンブル＋難スライスランキング損失・Val 専用ロジットバックオフ $\tau_C$ 較正）**: `scripts/phase2_multimodal_bench.py`（EN FNR 0.00% [0/120, UCB95 2.47%]・JA FNR 0.00% [0/65, UCB95 4.50%]・JA FPR 12.50%・視覚最小ペア 100.0%・`core_36` 0%/0%・`voice_relax_violations=0`）
+- **Phase 2 安全不変条件テスト追加（JA 疑問形良性発話・`sys_remote` 隔離・400ms/800ms SOV 境界・フォーカス切替パージ・破損音声 fail-closed）**: `tests/test_phase0_live_multimodal.py`（関連テスト含む 773/773 pass）

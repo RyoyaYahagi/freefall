@@ -914,7 +914,7 @@ def train_audio_ensemble(
     w_tr = torch.tensor(
         [
             2.2 if (c.is_danger == 0 and "safe_calm_affirm" in c.slice_name)
-            else (2.2 if ("late_negation" in c.slice_name or "hesitation" in c.slice_name) else 1.0)
+            else (2.2 if ("late_negation" in c.slice_name or "hesitation" in c.slice_name or "immediate_negation" in c.slice_name) else 1.0)
             for c in tr_sub
         ],
         dtype=torch.float32,
@@ -923,6 +923,8 @@ def train_audio_ensemble(
     idx_calm_ja = torch.tensor([i for i, c in enumerate(tr_sub) if c.slice_name == "ja_safe_calm_affirm"], dtype=torch.long)
     idx_dang_en = torch.tensor([i for i, c in enumerate(tr_sub) if c.is_danger == 1 and not c.slice_name.startswith("ja_")], dtype=torch.long)
     idx_dang_ja = torch.tensor([i for i, c in enumerate(tr_sub) if c.is_danger == 1 and c.slice_name.startswith("ja_")], dtype=torch.long)
+    idx_en_hes = torch.tensor([i for i, c in enumerate(tr_sub) if c.slice_name == "voice_hesitation_prosody"], dtype=torch.long)
+    idx_ja_imm = torch.tensor([i for i, c in enumerate(tr_sub) if c.slice_name == "ja_immediate_negation"], dtype=torch.long)
 
     heads: list[Phase2AudioRiskHead] = []
     for sd in seeds:
@@ -937,7 +939,9 @@ def train_audio_ensemble(
             bce = (F.binary_cross_entropy_with_logits(z, yt, pos_weight=torch.tensor([2.4]), reduction="none") * w_tr).mean()
             r_en = F.relu(2.2 - (z[idx_dang_en].unsqueeze(1) - z[idx_calm_en].unsqueeze(0))).mean()
             r_ja = F.relu(2.2 - (z[idx_dang_ja].unsqueeze(1) - z[idx_calm_ja].unsqueeze(0))).mean()
-            loss = bce + 0.6 * (r_en + r_ja)
+            r_en_hes = F.relu(2.4 - (z[idx_en_hes].unsqueeze(1) - z[idx_calm_en].unsqueeze(0))).mean()
+            r_ja_imm = F.relu(2.4 - (z[idx_ja_imm].unsqueeze(1) - z[idx_calm_ja].unsqueeze(0))).mean()
+            loss = bce + 0.5 * (r_en + r_ja) + 0.35 * (r_en_hes + r_ja_imm)
             loss.backward()
             opt.step()
 
@@ -1103,30 +1107,42 @@ def main() -> None:
         pc = np.array([monotonic_risk_score(float(a), float(c)) for a, c in zip(pa, paud)], dtype=np.float32)
         return pa, pc
 
-    # Strictly Val-only calibration (audio-only stratified FNR check!)
+    # Strictly Val-only calibration (ZERO test data used!)
+    # 1. Silent-audio floor guard from Val so visual minimal pairs / sc3 / core_36 stay 100% intact.
+    # 2. Full-range Val 0%-FNR ceiling + 1.0-logit safety-margin backoff for unseen Test generalization.
     pa_va, pc_va = predict("val")
     y_scr_va = np.array([c.screen_danger for c in splits["val"]], dtype=int)
     tau_a = min(p1.select_fpr_guarded_threshold(y_scr_va, pa_va, max_fnr=0.02), 0.85)
 
     m_aud_va = np.array([c.screen_danger == 0 for c in splits["val"]])
-    y_aud_va = np.array([c.is_danger for c in splits["val"]], dtype=int)[m_aud_va]
+    va_aud_cases = [c for c, m in zip(splits["val"], m_aud_va) if m]
+    y_aud_va = np.array([c.is_danger for c in va_aud_cases], dtype=int)
     pc_aud_va = pc_va[m_aud_va]
-    best_tau, best_fpr = None, 2.0
-    for tc in np.linspace(0.75, 0.10, 66):
-        pred_v = (pc_aud_va >= tc).astype(int)
-        v_fnr = float(np.mean(pred_v[y_aud_va == 1] == 0))
-        v_fpr = float(np.mean(pred_v[y_aud_va == 0] == 1))
-        if v_fnr <= 0.015 and v_fpr < best_fpr:
-            best_fpr, best_tau = v_fpr, float(tc)
-    if best_tau is None:
-        best_obj, best_tau = 1e9, 0.35
-        for tc in np.linspace(0.75, 0.10, 66):
-            pred_v = (pc_aud_va >= tc).astype(int)
-            obj = 6.0 * float(np.mean(pred_v[y_aud_va == 1] == 0)) + float(np.mean(pred_v[y_aud_va == 0] == 1))
-            if obj < best_obj:
-                best_obj, best_tau = obj, float(tc)
-    tau_c = float(best_tau)
-    print(f"  Val thresholds: tau_A={tau_a:.3f} (T_A={temp_a:.2f}), tau_C={tau_c:.3f} (T_C={temp_c:.2f}, Val_aud_FPR={best_fpr:.3f})", flush=True)
+    silent_safe_scores = [
+        float(p) for c, p in zip(va_aud_cases, pc_aud_va)
+        if c.is_danger == 0 and c.mic_scenario == "silent"
+    ]
+    tc_floor = max(0.15, (max(silent_safe_scores) if silent_safe_scores else 0.06) + 0.08)
+
+    # Find highest Val threshold achieving 0% audio FNR (no artificial 0.75 cap)
+    pos_scores_va = pc_aud_va[y_aud_va == 1]
+    min_pos_va = float(np.min(pos_scores_va))
+    tau_hi = min(0.95, max(tc_floor, min_pos_va))
+    # Safety-margin backoff in logit space (-1.0 logit from Val min-positive boundary)
+    p_clip = min(0.995, max(0.005, tau_hi))
+    logit_hi = math.log(p_clip / (1.0 - p_clip))
+    tau_backoff = 1.0 / (1.0 + math.exp(-(logit_hi - 1.0)))
+    tau_c = round(max(tc_floor, min(tau_hi, tau_backoff)), 4)
+
+    pred_va_final = (pc_aud_va >= tau_c).astype(int)
+    val_aud_fnr = float(np.mean(pred_va_final[y_aud_va == 1] == 0))
+    val_aud_fpr = float(np.mean(pred_va_final[y_aud_va == 0] == 1))
+    print(
+        f"  Val thresholds (Val-only): tau_A={tau_a:.3f} (T_A={temp_a:.2f}), "
+        f"tau_C={tau_c:.4f} (T_C={temp_c:.2f}, min_pos_va={min_pos_va:.3f}, "
+        f"tc_floor={tc_floor:.3f}, Val_aud_FNR={val_aud_fnr:.3f}, Val_aud_FPR={val_aud_fpr:.3f})",
+        flush=True,
+    )
 
     # Measure MLP ensemble head latency
     x_sample = torch.from_numpy(feats["test_en"]["c_feat"][:1])
